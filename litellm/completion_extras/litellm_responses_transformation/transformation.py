@@ -72,6 +72,7 @@ from litellm.litellm_core_utils.reasoning_effort_utils import (
     without_persistent_reasoning_items,
 )
 from litellm.litellm_core_utils.tool_fields import drop_policy, qualified_member_name
+from litellm.llms.azure_ai.common_utils import AZURE_ENTRA_LITELLM_PARAM_KEYS
 from litellm.llms.base_llm.base_model_iterator import BaseModelResponseIterator
 from litellm.llms.base_llm.bridges.completion_transformation import (
     CompletionTransformationBridge,
@@ -265,7 +266,28 @@ def _effort_with_requested_summary(nested_effort: object, top_level_effort: obje
 
 _LIFTED_EXTRA_BODY_PARAMS: Final = frozenset({*ResponsesAPIOptionalRequestParams.__annotations__, "reasoning_effort"})
 _RESERVED_EXTRA_BODY_PARAMS: Final = frozenset({"conversation", "input", "model"})
+_AZURE_EXTRA_BODY_AUTH_PROVIDERS: Final = frozenset({"azure", "azure_ai"})
 _REASONING_PARAMS: Final = frozenset({"reasoning", "reasoning_effort"})
+
+
+def _is_azure_chat_to_responses_route(provider: str | None, model: str) -> bool:
+    if provider in _AZURE_EXTRA_BODY_AUTH_PROVIDERS:
+        return True
+    if provider is not None:
+        return False
+    return model.startswith(("azure/", "azure_ai/"))
+
+
+def _dropped_extra_body_params(provider: str | None, model: str) -> frozenset[str]:
+    if not _is_azure_chat_to_responses_route(provider, model):
+        return _RESERVED_EXTRA_BODY_PARAMS
+    return _RESERVED_EXTRA_BODY_PARAMS | AZURE_ENTRA_LITELLM_PARAM_KEYS
+
+
+def _extra_body_without_dropped_keys(
+    extra_body: Mapping[str, object] | None, dropped_keys: frozenset[str]
+) -> Mapping[str, object]:
+    return MappingProxyType({key: value for key, value in (extra_body or {}).items() if key not in dropped_keys})
 
 
 def _extra_body_params_to_lift(optional_params: Mapping[str, object]) -> Mapping[str, object]:
@@ -1871,14 +1893,11 @@ class LiteLLMResponsesTransformationHandler(CompletionTransformationBridge):
 
         remaining_extra_body: Final = as_str_mapping(typed_optional_params.get("extra_body"))
         existing_extra_body: Final = as_str_mapping(request_data.get("extra_body"))
+        dropped_extra_body_params: Final = _dropped_extra_body_params(provider, model)
         if remaining_extra_body or existing_extra_body:
             merged_extra_body: Final = {
-                **{
-                    key: value
-                    for key, value in (existing_extra_body or {}).items()
-                    if key not in _RESERVED_EXTRA_BODY_PARAMS
-                },
-                **(remaining_extra_body or {}),
+                **_extra_body_without_dropped_keys(existing_extra_body, dropped_extra_body_params),
+                **_extra_body_without_dropped_keys(remaining_extra_body, dropped_extra_body_params),
             }
             if merged_extra_body:
                 request_data["extra_body"] = merged_extra_body
